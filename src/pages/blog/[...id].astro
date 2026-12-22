@@ -12,7 +12,7 @@ const { Content } = await render(post);
 const date = post.data.publishedDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 ---
 <BaseLayout title={`${post.data.title} — Donvan Grobler`} description={post.data.description}>
-  <article>
+  <article class:list={{ 'geozarr-post': post.id.startsWith('duckdb-geozarr-') }}>
     <header class="page-header article-header">
       <div class="container prose">
         <p class="eyebrow">{post.data.tags.join(' · ')}</p>
@@ -79,4 +79,45 @@ const date = post.data.publishedDate.toLocaleDateString('en-GB', { day: 'numeric
       grid-template-columns: 1fr;
     }
   }
+
+  /* Keep the two research posts' long SQL examples and data tables usable on phones. */
+  .geozarr-post .prose { overflow-wrap: anywhere; }
+  .geozarr-post .prose :is(h1, h2, h3) { text-wrap: balance; scroll-margin-top: 9rem; }
+  .geozarr-post .article-header { padding-bottom: 0.75rem; }
+  .geozarr-post .article-header h1 { font-size: clamp(2.15rem, 5vw, 4.25rem); }
+  .geozarr-post .article-body h2 { font-size: clamp(1.7rem, 3.4vw, 2.45rem); }
+  .geozarr-post .series-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 1.25rem;
+    padding-block: 0.85rem;
+    margin-bottom: 2rem;
+    border-block: 1px solid var(--line);
+    font-size: 0.93rem;
+  }
+  .geozarr-post .series-nav strong { margin-right: auto; }
+  .geozarr-post figure a { display: block; cursor: zoom-in; }
+  .geozarr-post figure img { background: white; }
+  .geozarr-post pre { font-size: 0.88rem; line-height: 1.55; }
+  .geozarr-post pre code { background: transparent; padding: 0; }
+  .geozarr-post .table-scroll {
+    overflow-x: auto;
+    margin-block: 1.6rem;
+    border: 1px solid var(--line);
+    border-radius: 0.85rem;
+    background: var(--surface);
+  }
+  .geozarr-post table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.93rem;
+    line-height: 1.45;
+    overflow-wrap: normal;
+  }
+  .geozarr-post :is(th, td) { padding: 0.8rem; text-align: right; }
+  .geozarr-post th { background: var(--accent-soft); vertical-align: bottom; }
+  .geozarr-post td { border-top: 1px solid var(--line); }
+  .geozarr-post :is(th, td):first-child { text-align: left; min-width: 8.5rem; }
+  .geozarr-post td:not(:first-child) { white-space: nowrap; }
 </style>
