@@ -11,7 +11,7 @@ featured: false
 draft: false
 ---
 
-<nav class="series-nav" aria-label="DuckDB and GeoZarr"><strong>DuckDB and GeoZarr · Part 2</strong> <a href="/blog/duckdb-geozarr-1-reading-satellite-archives/">Part 1 · The pixel</a></nav>
+<nav class="series-nav" aria-label="DuckDB and GeoZarr"><strong>DuckDB and GeoZarr · Part 2</strong> <a href="/blog/duckdb-geozarr-1-reading-satellite-archives/">Part 1 · The pixel</a> <a href="/blog/duckdb-geozarr-3-which-pixels/">Part 3 · The field</a></nav>
 
 Of all the things I thought I might struggle with when I started experimenting with DuckDB and satellite data, calculating an average was fairly low on the list.
 
@@ -109,6 +109,12 @@ I tried dropping the poorly observed weeks across all 16 fields. My query found 
 I’d spent quite a bit of time working out how many rows I could get rid of.
 
 As it turns out, one of the most useful rows in the whole exercise was the one with no measurement in it.
+
+There was, however, one question I’d conveniently skipped over.
+
+How did I decide which pixels belonged to that wheat field in the first place?
+
+[Which pixels belong to my field? →](/blog/duckdb-geozarr-3-which-pixels/)
 
 <details id="the-query-we-ran">
 <summary><strong>Try both calculations in SQL</strong></summary>

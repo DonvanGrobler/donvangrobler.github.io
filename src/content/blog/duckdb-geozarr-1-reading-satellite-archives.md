@@ -11,7 +11,7 @@ featured: false
 draft: false
 ---
 
-<nav class="series-nav" aria-label="DuckDB and GeoZarr"><strong>DuckDB and GeoZarr · Part 1</strong> <a href="/blog/duckdb-geozarr-2-nine-chunks/">Part 2 · The average</a></nav>
+<nav class="series-nav" aria-label="DuckDB and GeoZarr"><strong>DuckDB and GeoZarr · Part 1</strong> <a href="/blog/duckdb-geozarr-2-nine-chunks/">Part 2 · The average</a> <a href="/blog/duckdb-geozarr-3-which-pixels/">Part 3 · The field</a></nav>
 
 I have a fairly good idea of what I’d like to do with 20 TB of satellite data.
 
