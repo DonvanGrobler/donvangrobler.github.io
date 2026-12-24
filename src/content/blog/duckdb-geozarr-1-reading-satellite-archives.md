@@ -56,9 +56,17 @@ Ask for the same pixel on all 64 dates and the times were **83 ms for COG and 14
 
 I could have stopped there and written a very tidy blog post about COGs for images and Zarr for time series. Then I asked for the mean of a 128 × 128 area on each of those same 64 dates.
 
-COG won again. **92 ms versus 296 ms.**
+This time the COG was faster again. **92 ms for COG versus 296 ms for time-grouped Zarr.**
 
-That particular area fitted neatly inside one image tile. I also had to use different DuckDB versions for the two readers, so I’d be careful about declaring a winner on the strength of the stopwatch.
+But hang on. The Zarr query had transferred **about a third less data** over HTTP. Just 4.20 MB compared with 6.29 MB for the COGs.
+
+So where was it spending all that extra time?
+
+One difference caught my eye. The COG reader had a dedicated function for calculating statistics over an area. With Zarr, I was asking the reader to pass DuckDB just over a million individual measurements so it could calculate 64 averages.
+
+That little detail ended up keeping me busy for quite a while. More on that in [part two](/blog/duckdb-geozarr-2-nine-chunks/).
+
+The area also fitted neatly inside one tile in each COG, and I had to use different DuckDB versions for the two readers. So I’d be careful about drawing too many conclusions from the stopwatch alone.
 
 The comparison I found most useful was between the two Zarr layouts. Same data, same reader, same DuckDB. Getting the history of one pixel took **64 chunks in one layout and four in the other**. That’s the flexibility I’d want if I were building an archive for people who keep asking about the same place.
 
