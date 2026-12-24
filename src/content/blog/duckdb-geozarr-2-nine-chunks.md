@@ -1,7 +1,8 @@
 ---
-title: "How DuckDB calculated one average from nine chunks"
-description: "Two queries read the same nine chunks of soil moisture data. One took 944 milliseconds locally, the other 87. The difference lay in what the reader handed to DuckDB."
+title: "Surely DuckDB can calculate an average?"
+description: "Xarray took 71 milliseconds. My first DuckDB attempt took 785. I wanted to know what I’d done wrong."
 publishedDate: 2026-12-23
+updatedDate: 2026-12-24
 tags:
   - Earth observation
   - DuckDB
@@ -10,107 +11,92 @@ featured: false
 draft: false
 ---
 
-<nav class="series-nav" aria-label="DuckDB and GeoZarr series">
-  <strong>DuckDB and GeoZarr · Part 2 of 2</strong>
-  <a href="#a-small-check-before-using-a-real-archive">SQL example</a>
-  <a href="/blog/duckdb-geozarr-1-reading-satellite-archives/">← Part one</a>
-</nav>
+<nav class="series-nav" aria-label="DuckDB and GeoZarr"><strong>DuckDB and GeoZarr · Part 2</strong> <a href="/blog/duckdb-geozarr-1-reading-satellite-archives/">Part 1 · The pixel</a></nav>
 
-We asked DuckDB for the mean soil moisture across a region over 122 days. On a local copy of the original Zarr chunks, the ordinary SQL query took 944 milliseconds. An experimental function took 87 milliseconds. These were median first-query times over five runs.
+Of all the things I thought I might struggle with when I started experimenting with DuckDB and satellite data, calculating an average was fairly low on the list.
 
-What changed? The reader sent DuckDB **nine summaries in place of 228,384 rows**. In separate HTTP tests on the same computer, both queries requested exactly the same nine compressed value objects.
+Then I asked Xarray and DuckDB to calculate the mean of the same little test array.
 
-[Part one](/blog/duckdb-geozarr-1-reading-satellite-archives/) followed a query from its SQL filters to the chunks it needed. This time we followed the data in the other direction, from decoded chunks into the database. The question was how much information needed to cross that boundary.
+Xarray took about **71 milliseconds**. DuckDB-Zarr took **785**.
 
-A calculation that combines many observations into a smaller result is called a *reduction*. We explicitly asked the reader to perform one while processing each decoded chunk. DuckDB still had to finish the calculation. The first thing to decide was what should count as an observation.
+I had a look at my SQL. There’s only so much time you can spend staring at `AVG(value)` before you start looking elsewhere.
 
-## Start with the denominator
+In [the first post](/blog/duckdb-geozarr-1-reading-satellite-archives/), putting several dates in the same Zarr chunk helped me get the history of one pixel. I could leave most of the archive alone. This time I’d asked for the average of the *entire* array. Good luck skipping any of that.
 
-We selected 36 latitude rows and 52 longitude columns from [ESA CCI Soil Moisture COMBINED v07.1](https://catalogue.ceda.ac.uk/uuid/c7e974411cfe4cf99cb077f7cb4d75d4/), from 1 April through 31 July 2020. That gives 228,384 cell-days. Of those, 44,168 were missing.
+## How much information do I need to calculate an average?
 
-We wanted the mean of the 184,216 valid measurements, giving every valid cell-day equal weight. This differs from averaging the daily means. Imagine one clear day with 100 valid observations and a second day with only one. Averaging the two daily means gives the lone measurement as much influence as the other 100 combined.
+Here’s a little test. On Monday I get four readings. They’re all 2. On Tuesday I get one reading. It’s 10.
+
+What’s the average?
 
 <figure>
   <a href="/images/blog/duckdb-geozarr/weights.svg" title="Open the full-size figure">
     <img src="/images/blog/duckdb-geozarr/weights.svg" width="760" height="403" alt="Four readings of two on one day and a single reading of ten on another give a daily mean of six or a per-reading mean of 3.6." loading="eager" />
   </a>
-  <figcaption>Both answers are meaningful. Which one to use depends on whether the question gives equal weight to dates or to observations.</figcaption>
+  <figcaption>It all depends on whether each day or each observation gets a vote.</figcaption>
 </figure>
 
-The same problem appears when merging chunks. Each partial result needs a sum and a valid count. Add the sums, add the counts, then divide once. Keep the number of selected cells separately so that a day with no valid observations can still appear in the output. Five dates in our smaller window had exactly that property.
+If you got 6, you gave Monday and Tuesday equal weight. If you got 3.6, you gave all five readings equal weight.
 
-For this study we treated the source sentinel of −9999 as missing. We applied no additional quality mask. The larger window covered cell centres from 43.125° to 51.875° N and 5.125° to 17.875° E. Its mean was **0.279573 m³/m³**. This is an equal-cell statistic over a geographic grid. A physical-area mean would require appropriate weights.
+I wanted the second answer. Which means that if you’re processing Monday’s data, you can just tell me you’ve got **four readings adding up to eight**. I can take it from there.
 
-## Where the original time went
+That gave me something to try with Zarr. The reader already has to open each block of data and work through the values. Could it keep a running sum and a count of the valid observations, then hand those to DuckDB?
 
-In an early test on a synthetic 64-date grid, Xarray completed a full spatial-layout mean in about 71 ms. The signed DuckDB-Zarr v0.2.2 reader on DuckDB 1.5.6 took about 785 ms. Those were warm local medians from five runs. We kept that result because it exposed a question that early filtering alone could never answer. What can a reader skip when every value matters?
+It could. There was one small problem with the first version I tried. It couldn’t handle 0.1.
 
-A later diagnostic held retrieval steady. Two windows touched the same 64 spatial chunks, but one selected 16,384 cells and the other 1,048,576. The grouped local query rose from 10.05 to 255.32 ms. Running the grouping over tables prepared in advance took 0.81 and 6.49 ms. The plans differed, so subtracting the measurements would give a misleading estimate of the cost of any one function. The profiles nevertheless pointed us toward the work inside the scan.
+Slightly inconvenient when working with soil moisture.
 
-We first made the existing reader more efficient at producing individual values and coordinates. In separate matched loopback tests the dense value change lowered a global mean from 478 to 244 ms. The coordinate change lowered a full-grid per-date calculation from 556 to 330 ms. Each test started from a different build, so the two savings cannot be added.
+## Nine chunks and a lot of soil moisture
 
-Then we changed what the reader returned.
+Once the reader could handle the measurements I actually wanted to use, I tried it on [ESA’s CCI soil moisture data](https://catalogue.ceda.ac.uk/uuid/c7e974411cfe4cf99cb077f7cb4d75d4/). I picked a patch of Europe and asked for the average from April through July 2020.
 
-## Let the chunk carry a summary
-
-A conventional scan produces a row for each selected cell. DuckDB can then filter, join or group those rows however the query demands. That flexibility is valuable when we want to know which individual observations exceeded a threshold.
-
-To calculate a mean, a worker can decode a chunk, check each selected cell for validity and send on a small partial result. Other workers do the same. DuckDB merges those results, grouping by the actual time coordinate when requested. A global calculation needs no per-cell coordinate columns in the result stream.
-
-The first native prototype, B5a, cut the schema-matched 128 × 128 per-date query from 308.75 to 45.32 ms on the temporal layout over local HTTP. We repeated the comparison after finding that some group keys and extrema had different output types. The figures here use the matching types.
-
-That early reducer also rejected common Float32 measurements such as 0.1. A vegetation index rarely has the courtesy to land on a convenient numerical grid.
-
-## Getting the same sum in a different order
-
-Parallel workers finish in different orders. Ordinary floating-point addition can lose a small term when adding numbers of very different sizes. Later cancellation can make that lost term the most important part of the answer.
-
-Our second prototype, B5b, exploits a property of the stored data. Every finite Float32 value is an integer multiple of 2⁻¹⁴⁹. We can add those integer coefficients exactly within the supported observation-count bound. The implementation uses a 384-bit accumulator inside a 56-byte partial state. It merges the states and rounds the finite sum once to Float64, using nearest-even rounding.
-
-This reproduces the sum of the **stored values** across worker and chunk merge orders. It cannot restore precision lost when a measurement was originally encoded. The mean divides the rounded sum by the count. Across the tested cases the largest difference from the independent mean reference was one unit in the last place, roughly one representable step at that magnitude. We do not guarantee a correctly rounded rational mean for every possible input.
-
-The numerical suite included 2,500 randomized exact-rational checks, 310 positive SQL executions and six expected rejections. It covered cancellation, extreme magnitudes, missing chunks and prepared executions. Valid zero contributes to the count. A storage fill value can be valid. A SQL-valid NaN also counts, which matters when comparing with software that skips NaNs by default.
+That gave me 228,384 possible observations. Of those, 44,168 were missing. I wanted each of the remaining 184,216 to count once.
 
 <figure>
-  <a href="/images/blog/duckdb-geozarr/precision.svg" title="Open the full-size figure">
-    <img src="/images/blog/duckdb-geozarr/precision.svg" width="760" height="383" alt="Local global mean timings were 72.52 ms for SQL, 16.16 ms for the restricted reducer and 28.46 ms for the general reducer." loading="lazy" />
+  <a href="/images/blog/duckdb-geozarr/states.svg" title="Open the full-size figure">
+    <img src="/images/blog/duckdb-geozarr/states.svg" width="760" height="401" alt="Both methods return mean soil moisture of 0.279573 from 64,897,891 compressed bytes. The reader emits 228,384 rows or nine summaries." loading="lazy" />
   </a>
-  <figcaption>First-query global mean on the controlled temporal layout. General Float32 arithmetic costs more than the restricted implementation, while both beat ordinary SQL in this test.</figcaption>
+  <figcaption>Both queries read the same nine measurement chunks over local HTTP. The number of rows came from separate scan profiles.</figcaption>
 </figure>
 
-In the local controlled test on the time-grouped array of 64 dates and 256 × 256 cells, general Float32 support raised the global mean time from 16.16 to 28.46 ms. Optimized ordinary SQL took 72.52 ms. Over loopback HTTP the corresponding times were 71.04, 92.63 and 151.30 ms. Small queries did not reliably benefit. One synthetic temperature selection took about 7% longer with the reducer.
+The ordinary query passed all 228,384 rows to DuckDB. The experimental reader passed nine summaries. Both gave me **0.279573 m³/m³**.
 
-## The query we ran
+On local copies of the original data, the first query went from **944 ms to 87 ms**. I also ran the two queries against a web server on the same machine so I could see exactly what they requested. Both fetched the same nine chunks, down to the last byte.
 
-Here is the soil-moisture calculation with the cache path shortened. The stored time coordinates are integer day keys. We checked their correspondence to calendar dates before running the query.
+I’d spent the better part of the previous experiment working out how to read less data. Here I’d made the calculation roughly eleven times as fast without changing how a single measurement was stored.
 
-```sql
-SELECT
-    coalesce(sum(valid_count), 0)::BIGINT AS n,
-    b5b_sum(partial_exact) AS total,
-    b5b_sum(partial_exact)
-        / nullif(coalesce(sum(valid_count), 0)::BIGINT, 0) AS mean,
-    min(partial_min)::FLOAT AS lo,
-    max(partial_max)::FLOAT AS hi
-FROM read_zarr_reduce_b5b(
-    'original_cache.zarr',
-    array_path := '/sm',
-    decode_times := false,
-    bounds := [
-        ['time', '18353', '18474'],
-        ['lat', '43.125', '51.875'],
-        ['lon', '5.125', '17.875']
-    ]
-);
-```
+One small but important detail. I’d changed datasets and software versions by this point. It would be very convenient to draw a line from 785 milliseconds to 87, but I’d be comparing two different experiments.
 
-These functions belong to our experimental extension. Both the reducer and the later integrated selective reader run on unmodified DuckDB 2.0.1. An ordinary `AVG` still takes the standard SQL path. The reader performs the early reduction only when we call `read_zarr_reduce_b5b` explicitly.
+## Am I getting rid of Xarray?
 
-The distinction matters for correctness. If the reader summarizes a chunk before applying a condition such as “keep only observations above 0.25”, the individual values needed to check the condition are gone. We used the ordinary SQL path for that threshold. For monthly results, we merged daily partials by month in SQL.
+No. In another test I wanted a result for **each pixel** through time. A memory-aware Dask setup finished in about 10 seconds. An earlier DuckDB reader took 69.
 
-### A small check before using a real archive
+One of the reasons I started looking into DuckDB was that I’d quite like to spend less time choosing a chunk size for a calculation, running it, running out of memory and choosing another chunk size.
 
-The [research quickstart](https://github.com/DonvanGrobler/duckdb-zarr/blob/8aaa3a183b84f6f5e8e85ced5691a5b5d2abb3ad/research/QUICKSTART.md) generates a 16 × 32 × 32 array. With the ordinary reader and the reduction extension loaded, the two queries below should both return 16,384 valid observations and a mean of 11.5625.
+I’ve since spent a considerable amount of time thinking about how to divide up large arrays.
+
+For the calculations I tested, I could leave the computational chunk size out of my SQL. I still had to ask for the faster calculation explicitly. Typing `AVG` won’t switch it on.
+
+Back in the field example, I needed DuckDB to work out which pixels belonged to each field, calculate weekly averages and match those weeks to the rainfall records. A lovely fast average for the whole season would have been fairly useless.
+
+## Take a look at this wheat field
+
+These are five Mondays from field P03 in my [synthetic growing season](/blog/duckdb-geozarr-1-reading-satellite-archives/). The numbers measure vegetation greenness. I wanted three consecutive weeks below 0.35, with readings for at least 75% of the field’s pixels each week.
+
+**0.236 · 0.236 · missing · 0.237 · 0.237**
+
+Delete the missing week and I’ve got four low readings in a row. Leave it in and the longest run I can establish is two.
+
+I tried dropping the poorly observed weeks across all 16 fields. My query found 12 episodes. Keeping every week on the calendar gave me nine.
+
+I’d spent quite a bit of time working out how many rows I could get rid of.
+
+As it turns out, one of the most useful rows in the whole exercise was the one with no measurement in it.
+
+<details id="the-query-we-ran">
+<summary><strong>Try both calculations in SQL</strong></summary>
+
+Follow the [quickstart](https://github.com/DonvanGrobler/duckdb-zarr/blob/8aaa3a183b84f6f5e8e85ced5691a5b5d2abb3ad/research/QUICKSTART.md) and [native reduction example](https://github.com/DonvanGrobler/duckdb-zarr/blob/8aaa3a183b84f6f5e8e85ced5691a5b5d2abb3ad/research/examples/native-reductions/README.md) in my experimental fork. The generated example has 16,384 valid observations and a mean of 11.5625. It doesn’t include the ESA data.
 
 ```sql
 SELECT count(value), avg(value)
@@ -121,142 +107,38 @@ SELECT sum(valid_count),
 FROM read_zarr_reduce_b5b('demo.zarr');
 ```
 
-The named pruning option from part one belongs to the experimental scan. To restrict this reduction to part of the array, pass the bounds to the reducer itself. Once a chunk has become a sum and a count, a later WHERE clause cannot pick out individual pixels.
+The second query asks for summaries explicitly. To keep only values above a threshold, I’d use the ordinary reader. Once I have a sum and a count, it’s too late to filter individual observations.
 
-## What happened on the publisher’s layout?
+</details>
 
-We checked one observation directly at the public origin. On 1 April 2020, the published value at 51.875° N, 5.125° E matched the cached Float32 value. For timing we used byte-for-byte copies of the original Zarr v2 metadata and value objects. We kept the publisher’s compression and chunk geometry.
+<details>
+<summary><strong>Timings, precision and the Xarray comparison</strong></summary>
 
-All 122-day workloads touched nine value objects containing 64,897,891 compressed bytes. The broad spatial chunks contain about 74.65 million decoded positions. Only 228,384 belonged to the larger selection. Separate profiles showed that the ordinary scan emitted that many rows. The explicit reduction emitted nine partial states for the whole window or 122 for daily results.
+The 71 and 785 ms figures are warm local medians from five runs on a synthetic 64-date grid. That test used DuckDB-Zarr v0.2.2 on DuckDB 1.5.6. The separate per-pixel comparison used a 928 MiB synthetic cube over local HTTP and a 320 MiB configuration. I didn’t enforce identical process memory limits.
 
-<figure>
-  <a href="/images/blog/duckdb-geozarr/states.svg" title="Open the full-size figure">
-    <img src="/images/blog/duckdb-geozarr/states.svg" width="760" height="401" alt="Both methods return mean soil moisture of 0.279573 from 64,897,891 compressed bytes. The reader emits 228,384 rows or nine summaries." loading="lazy" />
-  </a>
-  <figcaption>A separate scan profile counted rows and partial states. Paired HTTP traces confirmed identical value requests. The mean is shown in m³/m³.</figcaption>
-</figure>
+For ESA I used DuckDB 2.0.1, two threads, five shuffled blocks and byte-for-byte copies of the publisher’s Zarr chunks. The first-query medians exclude engine loading. The smaller number is 86.51 ms before rounding. I checked request equality separately over loopback HTTP. I can’t assign a precise share of the time saving to row counts alone.
 
 <figure>
   <a href="/images/blog/duckdb-geozarr/soil.svg" title="Open the full-size figure">
     <img src="/images/blog/duckdb-geozarr/soil.svg" width="760" height="383" alt="Local first and repeat times in milliseconds. Dask took 1,743 and 538, SQL 944 and 758, and the reducer 87 and 61." loading="lazy" />
   </a>
-  <figcaption>First and repeat local query times for the selected soil-moisture window. Ordinary SQL and Dask switch positions on repeat. The explicit reducer remains fastest in this setup.</figcaption>
+  <figcaption>Local median times for the ESA window. Xarray and Dask include opening, slicing and computing with two workers. SQL excludes engine loading.</figcaption>
 </figure>
 
-<div class="table-scroll" role="region" aria-label="Soil moisture query times by selection and transport" tabindex="0">
+I treated −9999 as missing, applied no extra quality mask and gave each valid cell-day equal weight. The 36 × 52 window spans 43.125° to 51.875° N and 5.125° to 17.875° E. An area-weighted mean would answer a different question.
 
-| First query, median milliseconds | Local SQL | Local reducer | Loopback SQL | Loopback reducer |
-|---|---:|---:|---:|---:|
-| Entire selected window | 944.0 | 86.5 | 946.6 | 188.7 |
-| Daily, larger window | 985.1 | 95.0 | 947.7 | 169.9 |
-| Daily, smaller window | 873.7 | 86.6 | 809.6 | 163.5 |
-| Monthly, larger window | 1,005.5 | 90.4 | 863.8 | 176.3 |
+The early reducer accepted only a restricted set of values. The later one adds finite stored Float32 values exactly within its supported count range, rounds the sum once to Float64 and divides by the valid count. The mean can still round. The largest difference in the numerical checks was one representable step.
 
-</div>
+</details>
 
-The reducer finished ahead of ordinary SQL in all 80 paired temporal aggregation comparisons across four workloads, two access paths, first and repeated queries, and five blocks. All 40 paired HTTP checks matched on value requests. Median local CPU time for the whole selection fell from 954 to 159 ms. Peak process memory did not consistently decrease.
+<details>
+<summary><strong>Soil moisture data and acknowledgements</strong></summary>
 
-The request traces rule out a smaller value download as the explanation for these paired results. The reader also did less work passing individual values and coordinates to DuckDB. Our timings combine selection, row production and aggregation, so they cannot assign a precise share of the saving to each stage.
-
-This supports a benefit from changing execution at the reader boundary. It does not isolate a cost per row. The implementations differ in selection, arithmetic, vector production and merging. Both still fetch and decode chunks.
-
-## Once the reader is faster, is summarizing still worth it?
-
-We went back to a synthetic cube with 64 dates and a grid of 256 × 256 cells. We combined the improvements to value and coordinate handling with the selective reader from part one. In the same DuckDB connection we could now use the familiar reader, opt into automatic selection or call the explicit reduction function. The reducer still takes its own bounds. It cannot inherit a WHERE clause from a different scan.
-
-For the **mean of the entire synthetic cube**, every value matters. In this follow-up, the earlier selective reader took 301.27 ms locally. With the integrated reader, the same ordinary SQL mean took 56.61 ms. Asking for summaries inside each chunk brought that down to 52.98 ms. Most of the time saving came before we changed the way we calculated the mean.
-
-Now change the question. How did the mean across a **64 × 64 window** vary from date to date? The ordinary query grouped observations by date. The reducer supplied partial sums and counts for each date. The local median fell from 80.12 to 8.85 ms, about nine times as fast.
-
-<figure>
-  <a href="/images/blog/duckdb-geozarr/integration.svg" title="Open the full-size figure">
-    <img src="/images/blog/duckdb-geozarr/integration.svg" width="760" height="315" alt="The explicit reducer cut a grouped computation from 80.12 to 8.85 ms. The single mean went from 56.61 to 52.98 ms." loading="lazy" />
-  </a>
-  <figcaption>Local first-query medians in the integration check. For a single global mean the two paths finished within four milliseconds of each other. For 64 date groups the explicit reduction saved about 71 milliseconds.</figcaption>
-</figure>
-
-Over loopback HTTP, the first whole-cube mean actually took longer with the reducer, 303.17 ms versus 283.64 ms. The order reversed on the immediate repeat. Both paths fetched the same 256 chunks. For the grouped window, the first HTTP median fell from 141.48 to 48.13 ms.
-
-These were three-block checks on a synthetic array, separate from the ESA study above. For a new dataset, we would start with ordinary SQL and measure the calculation people actually run. When most of the rows go straight into a small set of groups, the explicit reducer is worth testing.
-
-## Where Xarray and Dask fit
-
-The local Xarray/Dask comparison used the source chunk layout and two workers, including opening the store, slicing and computing. For the whole window its first median was 1,743 ms. An immediate repeat took 538 ms, faster than the ordinary SQL repeat of 758 ms. The explicit reducer took 61 ms on repeat. The SQL measurements exclude engine loading. These timings describe the tested workflows, with their different setup costs.
-
-A different workload gave Dask a clear advantage. On a 928 MiB decoded synthetic cube we grouped by pixel across time, a different operation from producing one mean per date. Over loopback HTTP, with a 320 MiB configuration, a Dask strategy that chose chunks to fit the budget took 10.17 seconds of wall time. The earlier DuckDB reader took 69.19 seconds. Dask used more sampled resident memory. Across the broader resource study, 98 of 100 attempts completed with exact answers, including a balanced set of 96. Two generic automatic Dask attempts failed.
-
-Increasing the DuckDB memory setting brought no repeatable gain there. We did not enforce an identical operating-system memory cap. SQL spared us from choosing computational chunks for the supported reductions. It did not solve scheduling for arbitrary array operations or machine learning.
-
-## What we would keep under test
-
-The larger integer workload gave us a warning. Against B5a, first-query B5b medians were 45.5% and then 14.6% slower in two runs. Twelve fresh pairs on a different host with rebuilt binaries did not reproduce that large effect. The median paired change was +0.96% initially and +3.35% on repeat. These are different summaries on different machines. We retained the regression check and have no confirmed cause.
-
-The current implementation handles one eligible dense variable with explicit bounds and optional supported integer time grouping. Float64 reductions, packed values, external quality masks and WebAssembly still need work. Ordinary scans remain essential when the next operation needs individual cells.
-
-## The missing week that changed the map
-
-Return to P03, the wheat field in [part one](/blog/duckdb-geozarr-1-reading-satellite-archives/). NDVI is a satellite-derived index of vegetation greenness. In our **synthetic** season, we asked for at least three consecutive weekly observations with mean NDVI below 0.35. We also required valid measurements for at least 75% of the assigned pixels.
-
-<div class="table-scroll" role="region" aria-label="Weekly vegetation observations for parcel P03" tabindex="0">
-
-| Scheduled observation | P03 mean NDVI | Consecutive low readings |
-|---|---:|---:|
-| 25 May | 0.236 | 1 |
-| 1 June | 0.236 | 2 |
-| 8 June | No valid pixels | 0 |
-| 15 June | 0.237 | 1 |
-| 22 June | 0.237 | 2 |
-
-</div>
-
-Dropping 8 June before looking for consecutive weeks turns two short runs into one apparent four-week episode. We kept every scheduled date, including those with no valid observations. A SQL window function counted breaks in the sequence. Only then did we select the low weeks and group them into episodes.
-
-The same gap mattered differently in P01, a barley field. Four low readings before the gap qualified, as did three after it. Rainfall summed to 12 mm for the first episode and 9 mm for the second.
-
-<figure>
-  <a href="/images/blog/duckdb-geozarr/03-stress-series.svg" title="Open the full-size figure">
-    <img src="/images/blog/duckdb-geozarr/03-stress-series.svg" width="671" height="294" alt="A vegetation time series for parcel P01 with two shaded runs below 0.35 and a gap in June." loading="lazy" />
-  </a>
-  <figcaption>P01 had no valid observations on 8 June. The shaded periods show two qualifying episodes. The missing week interrupts the line.</figcaption>
-</figure>
-
-We ran the deliberately incorrect calculation too. Across all 16 parcels, removing dates with less than 75% coverage before identifying runs produced **12 episodes instead of nine**. The error can create episodes in some fields and merge separate ones in others. Checking just the total can hide both problems.
-
-<figure>
-  <a href="/images/blog/duckdb-geozarr/05-characteristics.svg" title="Open the full-size figure">
-    <img src="/images/blog/duckdb-geozarr/05-characteristics.svg" width="593" height="279" alt="All barley and maize parcels qualified. None of the wheat or rapeseed parcels did. Each soil type had two qualifying parcels." loading="lazy" />
-  </a>
-  <figcaption>All four barley and four maize parcels qualified in this invented dataset. Two of four parcels qualified in each soil class. These associations were designed into the example.</figcaption>
-</figure>
-
-So where should the reduction happen? In a separate rectangular selection across all 40 dates, the explicit reducer combined 8,708 valid observations into a mean NDVI of 0.53148. That answered a question about the region as a whole. It discarded the sequence we needed for P03. For the parcel analysis, we used ordinary scans, a spatial join and one summary per parcel per scheduled date. Once we had those summaries, we could discard the individual pixels and still answer the question.
-
-## What’s next for a parcel average?
-
-Before calculating coverage, we need to agree on which pixels belong to the parcel. In P03, 49 pixel centres fall strictly inside the field and another 23 fall on its edges. Including those edges changes the minimum number of valid readings from 37 to 54. Even with perfect arithmetic, two different boundary rules can produce two different answers.
-
-The next experiment starts with a field boundary and a date range. Can the reader derive a safe search window, keep the exact spatial test and reproduce the same 49 centres and the missing week? Until that works, we supply the coordinate limits ourselves.
-
-For a new analysis, decide what you need to keep before asking for a faster average. A mean over a season can lose the missing week. A mean over a rectangle can lose the field.
-
-**[Return to part one — How much of a satellite archive does one question need?](/blog/duckdb-geozarr-1-reading-satellite-archives/)**
-
----
-
-## How we tested
-
-- **Soil moisture.** We compared the ordinary reader with the explicit reducer on native, unpacked Float32 data using DuckDB 2.0.1, two SQL threads, a 512 MiB engine setting and five shuffled blocks. We timed first queries after setup in fresh processes and kept immediate repeats separate. One block overlapped diagnostics and was replaced before scoring. All 230 scored soil-moisture executions matched the independent reference within the specified checks. The first-query table covers the four aggregate workloads. The 80 paired observations include repeats of those workloads.
-- **Synthetic arrays.** The controlled Float32 comparison used matched builds on DuckDB 2.0.1. The later integration check covered eight workloads in three interleaved blocks per transport. All 528 timed outputs matched their references. These checks do not update the soil-moisture timings.
-- **Synthetic parcels.** We checked 24 combinations of layout, scan mode, spatial and temporal scope, and transport against a separate Python reference. The illustrative weekly threshold has no agronomic validation.
-
-*Try it yourself.* The [native reduction example](https://github.com/DonvanGrobler/duckdb-zarr/blob/8aaa3a183b84f6f5e8e85ced5691a5b5d2abb3ad/research/examples/native-reductions/README.md) uses DuckDB-Zarr [revision `8aaa3a183b`](https://github.com/DonvanGrobler/duckdb-zarr/tree/8aaa3a183b84f6f5e8e85ced5691a5b5d2abb3ad) on stock DuckDB 2.0.1 for Linux x86-64. It generates its own data. The nine ESA objects used for the measurements remain outside the repository. The [parcel example](https://github.com/DonvanGrobler/duckdb-zarr/blob/8aaa3a183b84f6f5e8e85ced5691a5b5d2abb3ad/research/examples/agricultural-analytics/README.md) uses the ordinary spatial join for field boundaries and demonstrates the reducer separately on a rectangular window.
-
-### Data and acknowledgements
-
-We thank the European Space Agency’s Climate Change Initiative, the Soil Moisture CCI project, the individual sensor and data providers, and the Centre for Environmental Data Analysis (CEDA). We used the archived release below to keep the measurements reproducible.
+I thank the European Space Agency’s Climate Change Initiative, the Soil Moisture CCI project, the individual sensor and data providers, and the Centre for Environmental Data Analysis (CEDA). I used the archived release below to keep the measurements reproducible.
 
 Dorigo, W., Preimesberger, W., Moesinger, L., Pasik, A., Scanlon, T., Hahn, S., Van der Schalie, R., Van der Vliet, M., De Jeu, R., Kidd, R., Rodriguez-Fernandez, N. and Hirschi, M. (2023). [ESA Soil Moisture Climate Change Initiative (Soil_Moisture_cci), COMBINED product, Version 07.1](https://catalogue.ceda.ac.uk/uuid/c7e974411cfe4cf99cb077f7cb4d75d4/). NERC EDS Centre for Environmental Data Analysis. Cited 22 December 2026. [Version 07.1 collection](https://doi.org/10.5285/ea3eb0714dc6402b905fe9f7ee50dbbc) · [Data terms](https://artefacts.ceda.ac.uk/licences/specific_licences/esacci_soilmoisture_terms_and_conditions.pdf).
 
 For the data record and its methods, see [Gruber et al. (2019)](https://doi.org/10.5194/essd-11-717-2019) and [Dorigo et al. (2017)](https://doi.org/10.1016/j.rse.2017.07.001).
 
-*Disclosure.* Donvan Grobler directed this independent research. ChatGPT, Codex and Dot assisted with development, testing, analysis, illustrations and writing. The linked fork is experimental. The findings are the author’s own.
+</details>
+
