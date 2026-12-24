@@ -87,9 +87,36 @@ I also tried the calculation on local files. With eight weeks stored together, t
 
 Whichever way I asked, I got the same eight fields and nine episodes. And P03 still had its missing week.
 
-I started with a fairly simple idea for a map. Click on a field and see how it’s doing. I still think that’s about as complicated as it should be for the person using it.
+## Could I leave that decision to the software?
 
-I’d just like the software to have a quick look at what’s next door before it decides how to fetch the data.
+I’d finally got to the point where I could just supply a field ID. Now here I was, looking at a map, trying to decide which fields to ask for together.
+
+I thought I’d just managed to get rid of that sort of thing.
+
+So I picked two fields next to each other in one corner of the map and another pair in the opposite corner. There are 15 ways to group four fields. I tried letting a little script work out how many chunks each option would fetch and pick the one with the fewest reads.
+
+It picked the two pairs. I timed all three options over the full 40 weeks, with eight weeks per chunk. For the HTTP test, the server ran on the same machine.
+
+<div class="table-scroll" role="region" aria-label="Four fields over 40 weeks, median first-call times and measurement requests" tabindex="0">
+<table aria-label="Four fields over 40 weeks, median first-call times and measurement requests">
+  <thead><tr><th scope="col">How I asked</th><th scope="col">HTTP reads</th><th scope="col">Local HTTP</th><th scope="col">Local files</th></tr></thead>
+  <tbody>
+    <tr><th scope="row" style="background:transparent;border-top:1px solid var(--line);font-weight:500">One field at a time</th><td>55</td><td>177 ms</td><td>26 ms</td></tr>
+    <tr><th scope="row" style="background:transparent;border-top:1px solid var(--line);font-weight:500">One big box</th><td>80</td><td>193 ms</td><td>32 ms</td></tr>
+    <tr><th scope="row" style="background:transparent;border-top:1px solid var(--line);font-weight:500">Two pairs, chosen by the script</th><td>40</td><td>112 ms</td><td>28 ms</td></tr>
+  </tbody>
+</table>
+</div>
+
+Asking separately meant fetching 15 chunks twice. Drawing one big box meant fetching 40 chunks in the gap between the pairs. The script avoided both, and DuckDB still checked each pixel against its field boundary.
+
+All three approaches found the same three episodes. And there was 8 June again. This time it was P01 where a missing week kept two runs of low readings apart.
+
+Now look at the last column. On local files, asking for one field at a time came out a couple of milliseconds ahead. Over five runs, I couldn’t count on either approach being quicker.
+
+I’d asked the script to fetch as few chunks as possible. What I actually wanted was to click on my fields and spend less time waiting for the chart.
+
+I have a feeling there’s another experiment in there.
 
 <details>
 <summary><strong>How I timed the field queries</strong></summary>
@@ -101,6 +128,10 @@ My two-step example used a local GeoParquet lookup and a parameterised raster qu
 I used the same 32 × 32 grid over 40 weeks. The uncompressed Float32 measurements occupied 163,840 bytes. Each tile covers eight by eight pixels. I changed the number of dates per chunk from one to eight. Data requests count successful measurement reads, excluding metadata and the time coordinate.
 
 Over HTTP on this machine, looking up P03 first and supplying the bounds cut the full-season time from 210 to 32 ms with eight-week chunks. With one-week chunks it went from 1,379 to 189 ms. Small local queries showed less consistent differences.
+
+In the separate four-field experiment, I used P01, P02, P15 and P16. My script ran outside DuckDB. It looked up the four shapes once, estimated reads from their bounding boxes and the known grid layout, then sent DuckDB two queries with explicit bounds. I included that planning time. The HTTP read count covers successful measurement requests. I didn’t trace local file reads.
+
+I also tried specifying the same two pairs myself. That took 101 ms over local HTTP and fetched the same 40 chunks. With four neighbours the script chose one group. With four fields in separate corners it chose four. I only timed those three selections on this synthetic grid.
 
 For all 16 fields, separate queries retrieved 501,760 measurement bytes. The single spatial join and the batch each fetched 163,840 bytes. Neither consistently finished first across local and HTTP tests. The direct join used a prevalidated, fixed parcel table. All queries kept the exact polygon test.
 

@@ -54,9 +54,24 @@ So far, a fairly underwhelming argument for changing anything.
 
 Ask for the same pixel on all 64 dates and the times were **83 ms for COG and 14 ms for time-grouped Zarr**.
 
-I could have stopped there and written a very tidy blog post about COGs for images and Zarr for time series. Then I asked for the mean of a 128 × 128 area on each of those same 64 dates.
+I could have stopped there and written a very tidy blog post about COGs for images and Zarr for time series. Then I zoomed out.
 
-This time the COG was faster again. **92 ms for COG versus 296 ms for time-grouped Zarr.**
+I picked three patches and asked for an average on each of the same 64 dates. Keep an eye on the COG column.
+
+<div class="table-scroll" role="region" aria-label="Time to calculate 64 averages over local HTTP, one per date" tabindex="0">
+<table aria-label="Time to calculate 64 averages over local HTTP, one per date">
+  <thead><tr><th scope="col">Patch in pixels</th><th scope="col">COG</th><th scope="col">Zarr<br>1 date per chunk</th><th scope="col">Zarr<br>16 dates per chunk</th></tr></thead>
+  <tbody>
+    <tr><th scope="row" style="background:transparent;border-top:1px solid var(--line);font-weight:500">16 × 16</th><td>81 ms</td><td>53 ms</td><td>18 ms</td></tr>
+    <tr><th scope="row" style="background:transparent;border-top:1px solid var(--line);font-weight:500">64 × 64</th><td>189 ms</td><td>252 ms</td><td>89 ms</td></tr>
+    <tr><th scope="row" style="background:transparent;border-top:1px solid var(--line);font-weight:500">128 × 128</th><td>92 ms</td><td>289 ms</td><td>296 ms</td></tr>
+  </tbody>
+</table>
+</div>
+
+Why did it take half the time to average four times as many pixels? My 64 × 64 patch straddled four COG tiles per date. The 128 × 128 patch fitted neatly inside one. Where I put the box mattered too.
+
+For that larger patch, the COG was faster again. **92 ms versus 296 ms** for the Zarr layout with 16 dates per chunk.
 
 But hang on. The Zarr query had transferred **about a third less data** over HTTP. Just 4.20 MB compared with 6.29 MB for the COGs.
 
@@ -66,7 +81,7 @@ One difference caught my eye. The COG reader had a dedicated function for calcul
 
 That little detail ended up keeping me busy for quite a while. More on that in [part two](/blog/duckdb-geozarr-2-nine-chunks/).
 
-The area also fitted neatly inside one tile in each COG, and I had to use different DuckDB versions for the two readers. So I’d be careful about drawing too many conclusions from the stopwatch alone.
+I also had to use different DuckDB versions for the two readers, so I’d be careful about drawing too many conclusions from the stopwatch alone.
 
 The comparison I found most useful was between the two Zarr layouts. Same data, same reader, same DuckDB. Getting the history of one pixel took **64 chunks in one layout and four in the other**. That’s the flexibility I’d want if I were building an archive for people who keep asking about the same place.
 

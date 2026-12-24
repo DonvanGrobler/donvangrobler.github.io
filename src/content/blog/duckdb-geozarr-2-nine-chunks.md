@@ -42,7 +42,9 @@ I wanted the second answer. Which means that if you’re processing Monday’s d
 
 That gave me something to try with Zarr. The reader already has to open each block of data and work through the values. Could it keep a running sum and a count of the valid observations, then hand those to DuckDB?
 
-It could. There was one small problem with the first version I tried. It couldn’t handle 0.1.
+Remember the 128 × 128 patch from part one? I tried both ways of calculating those 64 averages in a separate Zarr test. **309 ms with ordinary SQL. 45 ms with sums and counts from the reader.** Both queries fetched the same 64 chunks over local HTTP. I didn’t rerun the COG test this time.
+
+There was one small problem with the first version I tried. It couldn’t handle 0.1.
 
 Slightly inconvenient when working with soil moisture.
 
@@ -61,11 +63,26 @@ That gave me 228,384 possible observations. Of those, 44,168 were missing. I wan
 
 The ordinary query passed all 228,384 rows to DuckDB. The experimental reader passed nine summaries. Both gave me **0.279573 m³/m³**.
 
-On local copies of the original data, the first query went from **944 ms to 87 ms**. I also ran the two queries against a web server on the same machine so I could see exactly what they requested. Both fetched the same nine chunks, down to the last byte.
+What if I wanted to see *when* the soil was driest? I’d need an average for each of the 122 days. I tried both questions on local copies of the original chunks.
 
-I’d spent the better part of the previous experiment working out how to read less data. Here I’d made the calculation roughly eleven times as fast without changing how a single measurement was stored.
+<div class="table-scroll" role="region" aria-label="ESA soil moisture on local files, median of five first calls" tabindex="0">
+<table aria-label="ESA soil moisture on local files, median of five first calls">
+  <thead><tr><th scope="col">How I calculated it</th><th scope="col">One average</th><th scope="col">122 daily averages</th></tr></thead>
+  <tbody>
+    <tr><th scope="row" style="background:transparent;border-top:1px solid var(--line);font-weight:500">DuckDB · ordinary SQL</th><td>944 ms</td><td>985 ms</td></tr>
+    <tr><th scope="row" style="background:transparent;border-top:1px solid var(--line);font-weight:500">DuckDB · chunk summaries</th><td>87 ms</td><td>95 ms</td></tr>
+    <tr><th scope="row" style="background:transparent;border-top:1px solid var(--line);font-weight:500">Xarray with Dask</th><td>1,743 ms</td><td>1,894 ms</td></tr>
+  </tbody>
+</table>
+</div>
 
-One small but important detail. I’d changed datasets and software versions by this point. It would be very convenient to draw a line from 785 milliseconds to 87, but I’d be comparing two different experiments.
+These are medians of five first calls. Xarray and Dask include opening the dataset, selecting the area and doing the calculation. DuckDB was already loaded. I’ve included repeat timings below.
+
+What surprised me was how little extra time it took to get the whole daily series. I ran the DuckDB queries against a web server on the same machine to see what they fetched. Same nine chunks every time, down to the last byte.
+
+I’d spent most of part one trying to read less data. Here I’d gone from **944 ms to 87 ms** for the same average without saving a single byte.
+
+Tempting as it is to start that comparison at 785 ms, that was a different dataset and an earlier version of the software.
 
 ## Am I getting rid of Xarray?
 
@@ -113,6 +130,8 @@ The second query asks for summaries explicitly. To keep only values above a thre
 
 <details>
 <summary><strong>Timings, precision and the Xarray comparison</strong></summary>
+
+For the separate 128 × 128 test, I used the 16-date layout and the first, more limited version of the experimental reader’s summary function. Both timings are first-query medians from five runs. The two queries returned the same column types and values.
 
 The 71 and 785 ms figures are warm local medians from five runs on a synthetic 64-date grid. That test used DuckDB-Zarr v0.2.2 on DuckDB 1.5.6. The separate per-pixel comparison used a 928 MiB synthetic cube over local HTTP and a 320 MiB configuration. I didn’t enforce identical process memory limits.
 
